@@ -1,0 +1,338 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>3D 플로팅 홀로그램 시뮬레이션</title>
+    <style>
+        body { margin: 0; overflow: hidden; background-color: #111; color: white; font-family: 'Malgun Gothic', sans-serif; }
+        
+        /* 제어기를 화면 아래쪽, 얇고 긴 형태로 변경 */
+        #ui { 
+            position: absolute; bottom: 20px; left: 50%; transform: translateX(-50%); 
+            background: rgba(0,0,0,0.8); padding: 10px 25px; border-radius: 30px; border: 2px solid #555; 
+            display: flex; align-items: center; justify-content: space-between; gap: 20px; 
+            width: 90%; max-width: 900px; box-sizing: border-box; flex-wrap: wrap;
+        }
+        
+        .ui-group { display: flex; align-items: center; gap: 10px; }
+        
+        h3 { margin: 0; color: #00ffcc; font-size: 1.2rem; white-space: nowrap; }
+        button, input { margin: 0; cursor: pointer; }
+        button { padding: 8px 15px; font-size: 1rem; background-color: #00ffcc; color: black; border: none; border-radius: 20px; font-weight: bold; transition: background 0.3s; white-space: nowrap; }
+        button:hover { background-color: #00ccaa; }
+        label { font-size: 1rem; white-space: nowrap; cursor: pointer; }
+        
+        input[type="range"] { width: 130px; }
+        input[type="checkbox"] { transform: scale(1.3); margin-right: 2px; }
+
+        /* 화면이 너무 좁아지면 중앙 정렬되도록 처리 */
+        @media (max-width: 768px) {
+            #ui { justify-content: center; border-radius: 15px; }
+            .ui-group { margin-bottom: 5px; }
+        }
+    </style>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
+</head>
+<body>
+    <div id="ui">
+        <div class="ui-group">
+            <h3>✨ 홀로그램 제어기</h3>
+        </div>
+        
+        <div class="ui-group">
+            <label>📐 각도: <span id="angleValue">45</span>°</label>
+            <input type="range" id="angleSlider" min="20" max="80" value="45" step="1">
+        </div>
+
+        <div class="ui-group">
+            <input type="checkbox" id="rayToggle" checked> 
+            <label for="rayToggle">🔦 빛 경로</label>
+        </div>
+
+        <div class="ui-group">
+            <button id="shapeBtn">💎 모양 바꾸기 🔄</button>
+        </div>
+    </div>
+
+    <script>
+        // 화면이 완전히 로드된 후에 3D 시뮬레이션을 시작하도록 설정합니다.
+        window.onload = function() {
+            // 1. 3D 공간(Scene), 카메라, 렌더러 설정
+            const scene = new THREE.Scene();
+            const camera = new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 0.1, 1000);
+            camera.position.set(4, 3, 5); // 카메라 초기 위치
+
+            const renderer = new THREE.WebGLRenderer({ antialias: true });
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            document.body.appendChild(renderer.domElement);
+
+            // 마우스로 3D 공간을 돌려볼 수 있게 해주는 컨트롤
+            const controls = new THREE.OrbitControls(camera, renderer.domElement);
+            controls.enableDamping = true; // 더 부드러운 카메라 이동
+            controls.dampingFactor = 0.05;
+
+            // x, y, z 축 표시 (빨강:x, 초록:y, 파랑:z)
+            const axesHelper = new THREE.AxesHelper(3);
+            scene.add(axesHelper);
+            const gridHelper = new THREE.GridHelper(10, 10, 0x444444, 0x222222);
+            scene.add(gridHelper);
+
+            // 조명 추가
+            const ambientLight = new THREE.AmbientLight(0xffffff, 0.6);
+            scene.add(ambientLight);
+            const pointLight = new THREE.PointLight(0xffffff, 1);
+            pointLight.position.set(2, 5, 2);
+            scene.add(pointLight);
+
+            // 2. 바닥 디스플레이 (스마트폰 화면 역할)
+            const displayGeo = new THREE.PlaneGeometry(3, 3);
+            const displayMat = new THREE.MeshBasicMaterial({ color: 0x333333, side: THREE.DoubleSide });
+            const displayMesh = new THREE.Mesh(displayGeo, displayMat);
+            displayMesh.rotation.x = Math.PI / 2;
+            scene.add(displayMesh);
+
+            // 3. 투명한 4면 사다리꼴 스크린 (진짜 플로팅 홀로그램 모양!)
+            const screenMat = new THREE.MeshBasicMaterial({ color: 0x88ccff, transparent: true, opacity: 0.3, side: THREE.DoubleSide });
+            
+            // 4면 피라미드 생성용 메쉬 (크기와 각도는 updateSimulation에서 조절됨)
+            const screenMesh = new THREE.Mesh(new THREE.BufferGeometry(), screenMat);
+            screenMesh.rotation.y = Math.PI / 4; // 평평한 면이 정면을 향하도록 45도 회전
+            scene.add(screenMesh);
+
+            // 4. 홀로그램 물체들 정의 (별, 하트, 나비 모양으로 변경!)
+            const extrudeSettings = { depth: 0.1, bevelEnabled: true, bevelThickness: 0.03, bevelSize: 0.03, bevelSegments: 2 };
+            
+            // 🌟 별 모양 만들기
+            const starShape = new THREE.Shape();
+            for (let i = 0; i < 10; i++) {
+                const r = i % 2 === 0 ? 0.5 : 0.2;
+                const a = (i / 10) * Math.PI * 2 + Math.PI/2;
+                if(i===0) starShape.moveTo(Math.cos(a) * r, Math.sin(a) * r);
+                else starShape.lineTo(Math.cos(a) * r, Math.sin(a) * r);
+            }
+            const starGeo = new THREE.ExtrudeGeometry(starShape, extrudeSettings);
+            starGeo.center();
+
+            // 💖 하트 모양 만들기
+            const heartShape = new THREE.Shape();
+            heartShape.moveTo(0, 0.3);
+            heartShape.bezierCurveTo(0.5, 0.8, 0.8, 0.2, 0, -0.6);
+            heartShape.bezierCurveTo(-0.8, 0.2, -0.5, 0.8, 0, 0.3);
+            const heartGeo = new THREE.ExtrudeGeometry(heartShape, extrudeSettings);
+            heartGeo.center();
+
+            // 🦋 나비 모양 만들기
+            const butterflyShape = new THREE.Shape();
+            butterflyShape.moveTo(0, 0);
+            butterflyShape.bezierCurveTo(0.5, 0.5, 0.9, 0.2, 0.2, -0.1); // 오른쪽 윗날개
+            butterflyShape.bezierCurveTo(0.8, -0.6, 0.4, -0.8, 0, -0.3);  // 오른쪽 아랫날개
+            butterflyShape.bezierCurveTo(-0.4, -0.8, -0.8, -0.6, -0.2, -0.1); // 왼쪽 아랫날개
+            butterflyShape.bezierCurveTo(-0.9, 0.2, -0.5, 0.5, 0, 0);     // 왼쪽 윗날개
+            const butterflyGeo = new THREE.ExtrudeGeometry(butterflyShape, extrudeSettings);
+            butterflyGeo.center();
+
+            const shapeGeometries = [starGeo, heartGeo, butterflyGeo];
+            let currentShapeIndex = 0;
+
+            // 2D 평면 이미지처럼 보이는 바닥의 '진짜' 영상들 (4방향)
+            const realObjects = [];
+            // 임시로 사용할 텍스처 (텍스처 로더를 사용해서 실제 이미지로 대체 가능)
+            const textureLoader = new THREE.TextureLoader();
+            const tempCanvas = document.createElement('canvas');
+            tempCanvas.width = 128;
+            tempCanvas.height = 128;
+            const context = tempCanvas.getContext('2d');
+
+            function createShapeTexture(shapeName, color) {
+                context.clearRect(0, 0, tempCanvas.width, tempCanvas.height);
+                context.fillStyle = color;
+                context.strokeStyle = color;
+                context.lineWidth = 4;
+                const centerX = tempCanvas.width / 2;
+                const centerY = tempCanvas.height / 2;
+
+                context.save();
+                context.translate(centerX, centerY);
+
+                if (shapeName === 'star') {
+                    context.beginPath();
+                    for (let i = 0; i < 10; i++) {
+                        const r = i % 2 === 0 ? 40 : 15;
+                        const a = (i / 10) * Math.PI * 2 - Math.PI/2;
+                        context.lineTo(Math.cos(a) * r, Math.sin(a) * r);
+                    }
+                    context.closePath();
+                    context.fill();
+                } else if (shapeName === 'heart') {
+                    context.beginPath();
+                    context.moveTo(0, -10);
+                    context.bezierCurveTo(30, -40, 60, 10, 0, 45);
+                    context.bezierCurveTo(-60, 10, -30, -40, 0, -10);
+                    context.fill();
+                } else if (shapeName === 'butterfly') {
+                    context.beginPath();
+                    // 오른쪽 날개들
+                    context.ellipse(20, -15, 25, 15, Math.PI/6, 0, Math.PI*2);
+                    context.ellipse(15, 15, 20, 15, -Math.PI/6, 0, Math.PI*2);
+                    // 왼쪽 날개들
+                    context.ellipse(-20, -15, 25, 15, -Math.PI/6, 0, Math.PI*2);
+                    context.ellipse(-15, 15, 20, 15, Math.PI/6, 0, Math.PI*2);
+                    context.fill();
+                }
+                
+                context.restore();
+                return new THREE.CanvasTexture(tempCanvas);
+            }
+            
+            const realMaterial = new THREE.MeshBasicMaterial(); // 텍스처를 입힐 것이므로 BasicMaterial
+            const realGeometry = new THREE.PlaneGeometry(0.8, 0.8); // 얇은 평면 지오메트리
+
+            for (let i = 0; i < 4; i++) {
+                const mesh = new THREE.Mesh(realGeometry, realMaterial.clone()); // 각 물체마다 새로운 재질 복사
+                scene.add(mesh);
+                realObjects.push(mesh);
+            }
+
+            // 스크린 내부에 떠보이는 '홀로그램(가상)' 영상 (이것만 3D)
+            const virtualMat = new THREE.MeshPhongMaterial({ color: 0x00ffcc, transparent: true, opacity: 0.8 });
+            const virtualObject = new THREE.Mesh(shapeGeometries[currentShapeIndex], virtualMat);
+            scene.add(virtualObject);
+
+            // 5. 빛의 경로 (노란색 선)
+            const lineMat = new THREE.LineBasicMaterial({ color: 0xffff00 });
+            const lightRay = new THREE.Line(new THREE.BufferGeometry(), lineMat);
+            scene.add(lightRay);
+
+            // 📷 징그러운 눈 대신 귀여운 카메라(관찰자) 만들기!
+            const eyeGroup = new THREE.Group();
+            
+            // 카메라 바디 (귀여운 핑크색)
+            const camBodyGeo = new THREE.BoxGeometry(0.6, 0.4, 0.3);
+            const camBodyMat = new THREE.MeshPhongMaterial({ color: 0xffaaaa }); 
+            const camBody = new THREE.Mesh(camBodyGeo, camBodyMat);
+            eyeGroup.add(camBody);
+            
+            // 카메라 렌즈 (까만색)
+            const lensGeo = new THREE.CylinderGeometry(0.18, 0.18, 0.35, 32);
+            const lensMat = new THREE.MeshPhongMaterial({ color: 0x222222 });
+            const lens = new THREE.Mesh(lensGeo, lensMat);
+            lens.rotation.x = Math.PI / 2;
+            lens.position.z = 0.15; // 바디 앞으로 살짝 빼줌
+            eyeGroup.add(lens);
+
+            // 카메라 셔터 버튼
+            const btnGeo = new THREE.BoxGeometry(0.15, 0.1, 0.1);
+            const btnMat = new THREE.MeshPhongMaterial({ color: 0xdddddd });
+            const btn = new THREE.Mesh(btnGeo, btnMat);
+            btn.position.set(0.15, 0.22, 0);
+            eyeGroup.add(btn);
+            
+            scene.add(eyeGroup);
+
+            // 각도 조절에 따라 스크린 모양과 물체 위치가 바뀌는 함수
+            function updateSimulation() {
+                const angleDeg = parseFloat(document.getElementById('angleSlider').value);
+                const angleRad = angleDeg * Math.PI / 180;
+                
+                // 사다리꼴 스크린 재설계 (높이=2, 바닥반지름=0.5 기준)
+                const h = 2.0;
+                const rBottom = 0.5;
+                // 각도에 따라 위쪽이 벌어지는 정도 계산
+                const rTop = rBottom + h / Math.tan(angleRad);
+                
+                if (screenMesh.geometry) screenMesh.geometry.dispose();
+                screenMesh.geometry = new THREE.CylinderGeometry(rTop, rBottom, h, 4, 1, true);
+                screenMesh.position.y = h / 2; // 바닥에 닿도록 위로 올림
+
+                // 진짜 물체 4개의 위치 설정 (스크린 바깥쪽 십자 방향)
+                const realDist = rBottom + h/1.2; 
+                realObjects[0].position.set(0, 0.01, realDist);  // 앞
+                realObjects[0].rotation.x = -Math.PI / 2; // 바닥에 눕힘
+                realObjects[1].position.set(0, 0.01, -realDist); // 뒤
+                realObjects[1].rotation.x = -Math.PI / 2; // 바닥에 눕힘
+                realObjects[2].position.set(realDist, 0.01, 0);  // 오른쪽
+                realObjects[2].rotation.x = -Math.PI / 2; // 바닥에 눕힘
+                realObjects[3].position.set(-realDist, 0.01, 0); // 왼쪽
+                realObjects[3].rotation.x = -Math.PI / 2; // 바닥에 눕힘
+
+                // 가상 홀로그램 물체 위치 (스크린 정중앙에 띄움)
+                virtualObject.position.set(0, h / 2 + 0.2, 0);
+
+                // 빛의 경로 업데이트 (앞쪽 물체 -> 스크린 앞면 -> 관찰자의 눈)
+                const hitZ = rBottom + (h / 2) / Math.tan(angleRad);
+                const hitPoint = new THREE.Vector3(0, h / 2, hitZ); 
+                const eyePoint = new THREE.Vector3(0, h / 2 + 1, hitZ + 3); 
+                
+                lightRay.geometry.setFromPoints([
+                    realObjects[0].position,
+                    hitPoint,
+                    eyePoint
+                ]);
+
+                // 📷 카메라 위치 업데이트 및 반사점 쳐다보게 하기
+                eyeGroup.position.copy(eyePoint);
+                eyeGroup.lookAt(hitPoint);
+            }
+
+            // 초기 모양 텍스처 설정
+            function updateShapeTextures() {
+                let shapeName;
+                if (currentShapeIndex === 0) shapeName = 'star';
+                else if (currentShapeIndex === 1) shapeName = 'heart';
+                else shapeName = 'butterfly';
+
+                const texture = createShapeTexture(shapeName, '#00ffcc');
+                realObjects.forEach(obj => {
+                    if (obj.material.map) obj.material.map.dispose(); // 이전 텍스처 메모리 해제
+                    obj.material.map = texture;
+                    obj.material.needsUpdate = true;
+                });
+                virtualObject.geometry = shapeGeometries[currentShapeIndex]; // 3D 홀로그램은 3D 지오메트리 사용
+            }
+
+
+            // 6. 버튼 및 슬라이더 이벤트 연결
+            document.getElementById('angleSlider').addEventListener('input', (e) => {
+                document.getElementById('angleValue').innerText = e.target.value;
+                updateSimulation();
+            });
+
+            document.getElementById('rayToggle').addEventListener('change', (e) => {
+                lightRay.visible = e.target.checked;
+                eyeGroup.visible = e.target.checked; // 빛의 경로를 끌 때 눈도 같이 숨기기
+            });
+
+            document.getElementById('shapeBtn').addEventListener('click', () => {
+                currentShapeIndex = (currentShapeIndex + 1) % shapeGeometries.length;
+                updateShapeTextures(); // 텍스처 업데이트
+                updateSimulation(); // 홀로그램 모양 변경
+            });
+
+            // 7. 애니메이션 루프 (홀로그램만 회전시킴)
+            function animate() {
+                requestAnimationFrame(animate);
+                
+                // 중앙 가상 물체(홀로그램)만 회전 애니메이션
+                virtualObject.rotation.y += 0.02;
+                virtualObject.rotation.x += 0.01;
+
+                controls.update(); // 부드러운 움직임을 위해 업데이트
+                renderer.render(scene, camera);
+            }
+            
+            updateShapeTextures(); // 초기 텍스처 설정
+            updateSimulation();
+            animate(); // 애니메이션 시작!
+
+            // 화면 크기가 바뀔 때 비율 맞춰주기
+            window.addEventListener('resize', () => {
+                camera.aspect = window.innerWidth / window.innerHeight;
+                camera.updateProjectionMatrix();
+                renderer.setSize(window.innerWidth, window.innerHeight);
+            });
+        };
+    </script>
+</body>
+</html>
